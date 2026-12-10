@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   quality:
     runs-on: ubuntu-latest
@@ -29,12 +33,23 @@ jobs:
       # Network activation does not register Domain Path; the plugin must do it.
       # Not on PHP 8.6: WordPress 6.8 itself triggers a deprecation there, which
       # this check treats as a failure.
+      - name: Cache WordPress 6.8 archive
+        if: matrix.php != '8.6'
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/wordpress-6.8.tar.gz
+          key: wordpress-6.8-tarball-v1
       - name: Check bundled translations with WordPress 6.8
         if: matrix.php != '8.6'
         run: |
+          tarball="${{ runner.temp }}/wordpress-6.8.tar.gz"
+          if [[ ! -s "$tarball" ]]; then
+            curl -fsSL https://wordpress.org/wordpress-6.8.tar.gz -o "${tarball}.tmp"
+            mv "${tarball}.tmp" "$tarball"
+          fi
           fixture="$(mktemp -d)"
           trap 'rm -rf "$fixture"' EXIT
-          curl -fsSL https://wordpress.org/wordpress-6.8.tar.gz | tar -xz -C "$fixture"
+          tar -xzf "$tarball" -C "$fixture"
           mkdir -p "$fixture/plugins/diesis-jwt-auth"
           cp diesis-jwt-auth.php "$fixture/plugins/diesis-jwt-auth/"
           cp -R languages "$fixture/plugins/diesis-jwt-auth/"
@@ -55,6 +70,14 @@ jobs:
           php-version: '8.4'
           coverage: none
           tools: composer:v2
+      - id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: ${{ runner.os }}-composer-${{ hashFiles('composer.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-composer-
       - id: version
         run: |
           echo "value=$(sed -n 's/^ \* Version: //p' diesis-jwt-auth.php)" >> "$GITHUB_OUTPUT"
